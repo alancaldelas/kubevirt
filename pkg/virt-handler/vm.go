@@ -80,6 +80,7 @@ import (
 	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
 	"kubevirt.io/kubevirt/pkg/virt-config/featuregate"
 	"kubevirt.io/kubevirt/pkg/virt-controller/watch/topology"
+	virtcache "kubevirt.io/kubevirt/pkg/virt-handler/cache"
 	"kubevirt.io/kubevirt/pkg/virt-handler/cgroup"
 	cmdclient "kubevirt.io/kubevirt/pkg/virt-handler/cmd-client"
 	containerdisk "kubevirt.io/kubevirt/pkg/virt-handler/container-disk"
@@ -1761,20 +1762,16 @@ func (c *VirtualMachineController) processVmCleanup(vmi *v1.VirtualMachineInstan
 	// "DELETE". A cached domain whose UID differs from this one is left alone:
 	// it belongs to a different incarnation with the same namespace/name.
 	domain := api.NewDomainReferenceFromName(vmi.Namespace, vmi.Name)
-	var cachedUID types.UID
-	obj, cachedExists, err := c.domainStore.GetByKey(controller.VirtualMachineInstanceKey(vmi))
+	deleted, cachedUID, err := virtcache.DeleteDomainIfUID(c.domainStore, vmi.Namespace, vmi.Name, vmi.UID)
 	if err != nil {
 		return err
 	}
-	if cachedExists {
-		cachedUID = obj.(*api.Domain).Spec.Metadata.KubeVirt.UID
-	}
-	if vmi.UID != "" && cachedUID != "" && cachedUID != vmi.UID {
+	if deleted {
+		c.logger.Object(domain).Infof("Removed domain from cache during final cleanup")
+	} else if cachedUID != "" {
 		c.logger.Object(domain).V(3).Infof("Keeping cached domain of uid %s during final cleanup for uid %s", cachedUID, vmi.UID)
-		return nil
 	}
-	c.logger.Object(domain).Infof("Removing domain from cache during final cleanup")
-	return c.domainStore.Delete(domain)
+	return nil
 }
 
 func (c *VirtualMachineController) processVmDestroy(vmi *v1.VirtualMachineInstance, domain *api.Domain) error {

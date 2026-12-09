@@ -86,19 +86,27 @@ func (d *domainWatcher) worker(ctx context.Context, runServer runServerFunc, res
 	defer expiredWatchdogTicker.Stop()
 
 	startedAt := time.Now()
+	// Notify server events pass through the worker, rather than going straight
+	// to d.result, so that events from a stale VMI incarnation are dropped
+	// before they can reach the domain cache.
+	notifyEvents := make(chan watch.Event, cap(d.result))
 	srvErr := make(chan error)
 	go func() {
 		defer close(srvErr)
-		srvErr <- runServer(ctx, d.result)
+		srvErr <- runServer(ctx, notifyEvents)
 	}()
 
 	for {
 		select {
+		case event := <-notifyEvents:
+			d.send(ctx, event)
 		case <-resyncTicker.C:
 			d.handleResync(ctx)
 		case <-expiredWatchdogTicker.C:
 			d.handleStaleSocketConnections(ctx, watchdogTimeoutSeconds)
 		case err := <-srvErr:
+			// The server is gone, but it may have queued events before exiting.
+			d.drainNotifyEvents(ctx, notifyEvents)
 			if err != nil {
 				log.Log.Reason(err).Errorf("Domain notify server exited unexpectedly")
 				d.panicOnConsecutiveFailures(err, startedAt)
@@ -115,10 +123,28 @@ func (d *domainWatcher) worker(ctx context.Context, runServer runServerFunc, res
 	}
 }
 
+func (d *domainWatcher) drainNotifyEvents(ctx context.Context, notifyEvents chan watch.Event) {
+	for {
+		select {
+		case event := <-notifyEvents:
+			if !d.send(ctx, event) {
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+
 // send delivers event on d.result, but gives up once ctx is done. Without
 // this, a worker shutting down after the informer has already stopped
 // reading ResultChan() would block on this send forever, hanging Stop().
+// Domain events from a VMI incarnation that no longer owns the
+// namespace/name are dropped, and count as delivered.
 func (d *domainWatcher) send(ctx context.Context, event watch.Event) bool {
+	if !d.ghostRecordStore.filterStaleIncarnationEvent(event) {
+		return true
+	}
 	select {
 	case d.result <- event:
 		return true

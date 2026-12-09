@@ -4,6 +4,7 @@ go_library(
     name = "go_default_library",
     srcs = [
         "cache.go",
+        "domain-store.go",
         "domain-watcher.go",
         "maps.go",
     ],
@@ -31,6 +32,7 @@ go_test(
     srcs = [
         "cache_suite_test.go",
         "cache_test.go",
+        "domain-store_test.go",
         "domain-watcher_test.go",
     ],
     embed = [":go_default_library"],

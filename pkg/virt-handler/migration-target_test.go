@@ -1351,6 +1351,49 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		Expect(updatedVMI.Labels).ToNot(HaveKey(v1.MigrationTargetNodeNameLabel))
 	})
 
+	Context("failed-migration cleanup and the domain cache", func() {
+		deletedDomain := func(uid types.UID) *api.Domain {
+			domain := api.NewMinimalDomainWithUUID("testvmi", uid)
+			domain.ObjectMeta.UID = uid
+			now := metav1.Now()
+			domain.DeletionTimestamp = &now
+			return domain
+		}
+
+		It("keeps a cached domain that belongs to a different incarnation with the same name", func() {
+			vmi := failedMigrationTargetVMI()
+			Expect(ghostRecordStore.Add(vmi.Namespace, vmi.Name, sockFile, vmi.UID)).To(Succeed())
+			otherDomain := deletedDomain(types.UID("other-incarnation-uid"))
+			addVMI(vmi, otherDomain)
+
+			launcherClients := controller.launcherClients.(*launcherclients.MockLauncherClientManager)
+			launcherClients.Client = nil
+
+			// sanityExecute fails the spec if the other incarnation's domain was
+			// removed from the domain store.
+			sanityExecute()
+
+			Expect(ghostRecordStore.Exists(vmi.Namespace, vmi.Name)).To(BeFalse())
+			updatedVMI, err := virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Get(context.TODO(), vmi.Name, metav1.GetOptions{})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(updatedVMI.Labels).ToNot(HaveKey(v1.MigrationTargetNodeNameLabel))
+		})
+
+		It("removes its own cached domain", func() {
+			vmi := failedMigrationTargetVMI()
+			Expect(ghostRecordStore.Add(vmi.Namespace, vmi.Name, sockFile, vmi.UID)).To(Succeed())
+			addVMI(vmi, deletedDomain(vmi.UID))
+
+			launcherClients := controller.launcherClients.(*launcherclients.MockLauncherClientManager)
+			launcherClients.Client = nil
+
+			arbiter().Execute()
+
+			Expect(controller.domainStore.List()).To(BeEmpty())
+			Expect(ghostRecordStore.Exists(vmi.Namespace, vmi.Name)).To(BeFalse())
+		})
+	})
+
 	It("should remove CreateMigrationTarget annotation on successful migration cleanup", func() {
 		vmi := api2.NewMinimalVMI("testvmi")
 		vmi.UID = vmiTestUUID

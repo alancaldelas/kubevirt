@@ -57,6 +57,7 @@ import (
 	"kubevirt.io/kubevirt/pkg/util/hardware"
 	"kubevirt.io/kubevirt/pkg/util/migrations"
 	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
+	virtcache "kubevirt.io/kubevirt/pkg/virt-handler/cache"
 	cmdclient "kubevirt.io/kubevirt/pkg/virt-handler/cmd-client"
 	containerdisk "kubevirt.io/kubevirt/pkg/virt-handler/container-disk"
 	hotplugvolume "kubevirt.io/kubevirt/pkg/virt-handler/hotplug-disk"
@@ -489,7 +490,9 @@ func (c *MigrationTargetController) finalCleanup(vmi *v1.VirtualMachineInstance,
 		}
 		c.netStat.Teardown(vmi)
 		// The migration failed. As the target virt-handler, the domain doesn't belong to our store anymore
-		if err := c.domainStore.Delete(vmi); err != nil {
+		// Delete by UID: a cached domain of a different incarnation with the same
+		// namespace/name is not ours to remove.
+		if _, _, err := virtcache.DeleteDomainIfUID(c.domainStore, vmi.Namespace, vmi.Name, vmi.UID); err != nil {
 			return err
 		}
 		if err := c.launcherClients.CloseLauncherClient(vmi); err != nil {
@@ -608,7 +611,9 @@ func (c *MigrationTargetController) execute(state *vmiState) error {
 	}
 
 	if domainExists && domUID != "" && domUID != vmi.UID {
-		err := c.domainStore.Delete(domain)
+		// Delete only the stale domain that was looked at; if the entry changed
+		// owner meanwhile, the error below retries and re-evaluates it.
+		_, _, err := virtcache.DeleteDomainIfUID(c.domainStore, domain.Namespace, domain.Name, domUID)
 		if err != nil && !errors.IsNotFound(err) {
 			return err
 		}
